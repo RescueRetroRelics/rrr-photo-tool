@@ -23,8 +23,12 @@
   .pick { display: block; text-align: center; background: var(--accent); color: var(--accent-ink);
           font-weight: 700; font-size: 1.1rem; padding: 18px; border-radius: 12px; cursor: pointer; }
   .pick input { display: none; }
-  label.row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
-  label.row + label.row { border-top: 1px solid var(--line); }
+  .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 0; }
+  .row + .row { border-top: 1px solid var(--line); }
+  .padpick { display: flex; gap: 8px; align-items: center; max-width: 55%; }
+  .padpick select { max-width: none; flex: 1; min-width: 0; }
+  input[type=color] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--line); border-radius: 8px;
+                      background: var(--bg); cursor: pointer; flex: none; }
   select, input[type=text] { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
                              background: var(--bg); color: var(--ink); max-width: 55%; }
   .hint { color: var(--muted); font-size: .85rem; }
@@ -68,10 +72,23 @@
     </label>
     <label class="row"><span>Square style<br><span class="hint">Pad keeps the whole item</span></span>
       <select id="fit">
-        <option value="pad" selected>Pad with white</option>
+        <option value="pad" selected>Pad</option>
         <option value="crop">Crop to fill</option>
       </select>
     </label>
+    <div class="row" id="padRow"><span>Pad color<br><span class="hint">Google likes white or light for the main photo</span></span>
+      <span class="padpick">
+        <select id="padColor" aria-label="Pad color">
+          <option value="#ffffff" selected>White</option>
+          <option value="#f7f1e3">Cream</option>
+          <option value="#eeeeee">Light gray</option>
+          <option value="#000000">Black</option>
+          <option value="auto">Match photo edges</option>
+          <option value="custom">Pick any color…</option>
+        </select>
+        <input type="color" id="padCustom" value="#ffffff" class="hidden" aria-label="Custom pad color">
+      </span>
+    </div>
     <label class="row"><span>Format</span>
       <select id="format">
         <option value="image/jpeg" selected>JPEG (.jpg)</option>
@@ -147,6 +164,23 @@
     return webpOk;
   }
 
+  // Average color of the photo's outer edge, so the padding blends into the backdrop.
+  function edgeColor(src) {
+    const N = 64, c = document.createElement("canvas");
+    c.width = c.height = N;
+    const x = c.getContext("2d", { willReadFrequently: true });
+    x.drawImage(src, 0, 0, N, N);
+    const d = x.getImageData(0, 0, N, N).data;
+    let r = 0, g = 0, b = 0, n = 0;
+    for (let y = 0; y < N; y++) for (let i = 0; i < N; i++) {
+      if (y > 1 && y < N - 2 && i > 1 && i < N - 2) continue; // outer 2-pixel ring only
+      const k = (y * N + i) * 4; r += d[k]; g += d[k + 1]; b += d[k + 2]; n++;
+    }
+    c.width = c.height = 0;
+    const hex = (v) => Math.round(v / n).toString(16).padStart(2, "0");
+    return "#" + hex(r) + hex(g) + hex(b);
+  }
+
   async function process(file, opts) {
     const src = await decode(file);
     const w0 = src.width, h0 = src.height;
@@ -157,7 +191,7 @@
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = S;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = "#ffffff";
+    ctx.fillStyle = opts.fit === "pad" ? (opts.pad === "auto" ? edgeColor(src) : opts.pad) : "#ffffff";
     ctx.fillRect(0, 0, S, S);
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
@@ -246,6 +280,34 @@
     await saveFiles([{ name: `${slug($("prefix").value) || "rrr-photos"}.zip`, blob }]);
   });
 
+  // Pad color: show only for "pad", remember the last choice on this phone.
+  const PAD_KEY = "rrr-pad-color";
+  function padValue() {
+    const v = $("padColor").value;
+    return v === "custom" ? $("padCustom").value : v;
+  }
+  function syncPadUi() {
+    $("padRow").classList.toggle("hidden", $("fit").value !== "pad");
+    $("padCustom").classList.toggle("hidden", $("padColor").value !== "custom");
+  }
+  function savePad() {
+    try { localStorage.setItem(PAD_KEY, JSON.stringify({ sel: $("padColor").value, custom: $("padCustom").value })); } catch (e) {}
+  }
+  try {
+    const saved = JSON.parse(localStorage.getItem(PAD_KEY) || "null");
+    if (saved) {
+      if (/^#[0-9a-f]{6}$/i.test(saved.custom || "")) $("padCustom").value = saved.custom;
+      if ([...$("padColor").options].some((o) => o.value === saved.sel)) $("padColor").value = saved.sel;
+    }
+  } catch (e) {}
+  $("fit").addEventListener("change", syncPadUi);
+  $("padColor").addEventListener("change", () => {
+    syncPadUi(); savePad();
+    if ($("padColor").value === "custom") $("padCustom").click();
+  });
+  $("padCustom").addEventListener("input", savePad);
+  syncPadUi();
+
   $("files").addEventListener("change", async (e) => {
     let files = Array.from(e.target.files || []);
     e.target.value = ""; // allow picking the same photos again
@@ -270,7 +332,7 @@
       notes.push("This phone's browser can't make WebP, so these were saved as JPEG (Google takes both).");
     }
     const ext = type === "image/webp" ? "webp" : "jpg";
-    const opts = { size: +$("size").value, fit: $("fit").value, type };
+    const opts = { size: +$("size").value, fit: $("fit").value, type, pad: padValue() };
     const prefix = slug($("prefix").value);
 
     let before = 0, after = 0, failed = 0, small = 0, over = 0;
