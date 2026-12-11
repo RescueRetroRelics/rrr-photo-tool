@@ -27,6 +27,7 @@
   .row + .row { border-top: 1px solid var(--line); }
   .padpick { display: flex; gap: 8px; align-items: center; max-width: 55%; }
   .padpick select { max-width: none; flex: 1; min-width: 0; }
+  #padPreview { width: 40px; height: 40px; border-radius: 8px; border: 1px solid var(--line); flex: none; }
   input[type=color] { width: 44px; height: 40px; padding: 2px; border: 1px solid var(--line); border-radius: 8px;
                       background: var(--bg); cursor: pointer; flex: none; }
   select, input[type=text] { font: inherit; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--line);
@@ -76,19 +77,43 @@
         <option value="crop">Crop to fill</option>
       </select>
     </label>
-    <div class="row" id="padRow"><span>Pad color<br><span class="hint">Google likes white or light for the main photo</span></span>
+    <div class="row" id="padRow"><span>Background<br><span class="hint">Google likes white or light for the main photo</span></span>
       <span class="padpick">
         <select id="padColor" aria-label="Pad color">
-          <option value="#ffffff" selected>White</option>
-          <option value="#f7f1e3">Cream</option>
-          <option value="#eeeeee">Light gray</option>
-          <option value="#000000">Black</option>
-          <option value="auto">Match photo edges</option>
-          <option value="custom">Pick any color…</option>
+          <optgroup label="Solid">
+            <option value="#ffffff" selected>White</option>
+            <option value="#f7f1e3">Cream</option>
+            <option value="#eeeeee">Light gray</option>
+            <option value="#000000">Black</option>
+            <option value="auto">Match photo edges</option>
+            <option value="custom">Pick any color…</option>
+          </optgroup>
+          <optgroup label="Glitter ✨">
+            <option value="glitter:gold">Gold glitter</option>
+            <option value="glitter:silver">Silver glitter</option>
+            <option value="glitter:pink">Pink glitter</option>
+            <option value="glitter:purple">Purple glitter</option>
+            <option value="glitter:holo">Holographic glitter</option>
+          </optgroup>
+          <optgroup label="Retro 📺">
+            <option value="retro:sunburst">Teal &amp; mustard sunburst</option>
+            <option value="retro:vintage">Faded vintage rays</option>
+            <option value="retro:comic">Comic POW burst</option>
+            <option value="retro:cloudred">Pop-art cloud (red)</option>
+            <option value="retro:cloudolive">Pop-art cloud (olive)</option>
+          </optgroup>
         </select>
         <input type="color" id="padCustom" value="#ffffff" class="hidden" aria-label="Custom pad color">
+        <canvas id="padPreview" width="80" height="80" class="hidden" aria-hidden="true"></canvas>
       </span>
     </div>
+    <label class="row" id="frameRow"><span>Frame<br><span class="hint">Shrinks the photo so the background shows all around</span></span>
+      <select id="frame">
+        <option value="0" selected>Only where needed</option>
+        <option value="0.05">Thin frame</option>
+        <option value="0.1">Thick frame</option>
+      </select>
+    </label>
     <label class="row"><span>Format</span>
       <select id="format">
         <option value="image/jpeg" selected>JPEG (.jpg)</option>
@@ -164,6 +189,126 @@
     return webpOk;
   }
 
+  // ---- Glitter and retro backgrounds, drawn fresh (original art, no stock images) ----
+  function rng(seed) { // small seeded random, so every photo in a batch gets the same background
+    return () => { seed |= 0; seed = seed + 0x6D2B79F5 | 0; let t = Math.imul(seed ^ seed >>> 15, 1 | seed);
+      t = t + Math.imul(t ^ t >>> 7, 61 | t) ^ t; return ((t ^ t >>> 14) >>> 0) / 4294967296; };
+  }
+  function rays(ctx, S, cx, cy, n, colors, wobble, rnd) {
+    const R = S * 2, step = Math.PI * 2 / n;
+    for (let i = 0; i < n; i++) {
+      const a = i * step + (wobble ? (rnd() - 0.5) * step * wobble : 0);
+      const w = step * (wobble ? 0.14 + rnd() * 0.16 : 0.5);
+      ctx.fillStyle = colors[i % colors.length];
+      ctx.beginPath(); ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(a - w) * R, cy + Math.sin(a - w) * R);
+      ctx.lineTo(cx + Math.cos(a + w) * R, cy + Math.sin(a + w) * R);
+      ctx.closePath(); ctx.fill();
+    }
+  }
+  function halftone(ctx, S, color, corner, rnd) { // pop-art dots that fade toward the middle
+    const g = S / 36; ctx.fillStyle = color;
+    for (let y = g / 2; y < S; y += g) for (let x = g / 2; x < S; x += g) {
+      const d = corner ? Math.min(Math.hypot(x, y), Math.hypot(S - x, S - y), Math.hypot(S - x, y), Math.hypot(x, S - y)) / S
+                       : 1 - Math.hypot(x - S / 2, y - S / 2) / (S * 0.72);
+      const r = g * 0.42 * Math.max(0, 1 - d * (corner ? 2.6 : 1.4));
+      if (r > 0.6) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+    }
+  }
+  function specks(ctx, S, n, colors, maxR, rnd, alpha) {
+    for (let i = 0; i < n; i++) {
+      ctx.globalAlpha = alpha == null ? 1 : alpha * (0.4 + rnd() * 0.6);
+      ctx.fillStyle = colors[(rnd() * colors.length) | 0];
+      ctx.beginPath(); ctx.arc(rnd() * S, rnd() * S, Math.max(0.6, rnd() * maxR), 0, 7); ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+  }
+  function cloud(ctx, S, cx, cy, w, fill, line, rnd) {
+    const puffs = [];
+    for (let i = 0; i < 11; i++) {
+      const a = (i / 11) * Math.PI * 2;
+      puffs.push([cx + Math.cos(a) * w * 0.5, cy + Math.sin(a) * w * 0.26, w * (0.17 + rnd() * 0.08)]);
+    }
+    puffs.push([cx, cy, w * 0.36]);
+    ctx.fillStyle = line; for (const [x, y, r] of puffs) { ctx.beginPath(); ctx.arc(x, y, r + S * 0.008, 0, 7); ctx.fill(); }
+    ctx.fillStyle = fill; for (const [x, y, r] of puffs) { ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill(); }
+  }
+  const GLITTER = {
+    gold:   { base: ["#7a5a12", "#d4a73a", "#8a6a1c"], spark: ["#fff2b0", "#ffd54a", "#c9962a", "#ffffff", "#a87b1f"] },
+    silver: { base: ["#6d6f73", "#c9ccd1", "#7c7f84"], spark: ["#ffffff", "#e6e9ee", "#a9adb3", "#d7dade", "#8d9096"] },
+    pink:   { base: ["#9c2a5f", "#f07ab0", "#b23a72"], spark: ["#ffd6ea", "#ff9cc9", "#ff5fa2", "#ffffff", "#d63f84"] },
+    purple: { base: ["#3d1d6e", "#8e5bd6", "#4c2687"], spark: ["#e6d4ff", "#b88cff", "#7d4fd0", "#ffffff", "#a46bff"] },
+    holo:   { base: ["#9fd8ff", "#f7c6ff", "#c7ffd8"], spark: null }
+  };
+  function drawGlitter(ctx, S, kind, rnd) {
+    const g = GLITTER[kind], lg = ctx.createLinearGradient(0, 0, S, S);
+    g.base.forEach((c, i) => lg.addColorStop(i / (g.base.length - 1), c));
+    ctx.fillStyle = lg; ctx.fillRect(0, 0, S, S);
+    const n = Math.round(S * S / 90);
+    for (let i = 0; i < n; i++) {
+      const c = g.spark ? g.spark[(rnd() * g.spark.length) | 0] : `hsl(${(rnd() * 360) | 0},90%,${70 + rnd() * 25}%)`;
+      ctx.globalAlpha = 0.35 + rnd() * 0.65; ctx.fillStyle = c;
+      const r = S * (0.0012 + rnd() * 0.0026);
+      ctx.fillRect(rnd() * S, rnd() * S, r, r);
+    }
+    ctx.globalAlpha = 1; ctx.strokeStyle = "#ffffff"; // a few twinkles
+    for (let i = 0; i < Math.round(S / 40); i++) {
+      const x = rnd() * S, y = rnd() * S, r = S * (0.006 + rnd() * 0.012);
+      ctx.globalAlpha = 0.5 + rnd() * 0.5; ctx.lineWidth = Math.max(1, S * 0.0015);
+      ctx.beginPath(); ctx.moveTo(x - r, y); ctx.lineTo(x + r, y); ctx.moveTo(x, y - r); ctx.lineTo(x, y + r); ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+  }
+  function drawRetro(ctx, S, kind, rnd) {
+    const c = S / 2;
+    if (kind === "sunburst") {
+      ctx.fillStyle = "#1f6f86"; ctx.fillRect(0, 0, S, S);
+      rays(ctx, S, c, c, 34, ["#f0a830"], 0.6, rnd);
+      halftone(ctx, S, "rgba(240,168,48,.55)", true, rnd);
+      ctx.fillStyle = "#f0a830"; ctx.beginPath(); ctx.arc(c, c, S * 0.2, 0, 7); ctx.fill();
+      specks(ctx, S, 220, ["#f6c55f", "#123e4b"], S * 0.006, rnd, 0.9);
+    } else if (kind === "vintage") {
+      ctx.fillStyle = "#efe2c4"; ctx.fillRect(0, 0, S, S);
+      rays(ctx, S, c, S * 1.02, 16, ["#3f8f98", "#efe2c4", "#c8553d", "#efe2c4", "#e39a5b", "#efe2c4"], 0, rnd);
+      specks(ctx, S, Math.round(S * 3), ["#ffffff", "#5a4630"], S * 0.004, rnd, 0.18); // worn paper grain
+      const v = ctx.createRadialGradient(c, c, S * 0.25, c, c, S * 0.75);
+      v.addColorStop(0, "rgba(0,0,0,0)"); v.addColorStop(1, "rgba(60,35,15,.45)");
+      ctx.fillStyle = v; ctx.fillRect(0, 0, S, S);
+    } else if (kind === "comic") {
+      ctx.fillStyle = "#1fa3b3"; ctx.fillRect(0, 0, S, S);
+      rays(ctx, S, c, c, 28, ["#e6312f", "#ffd23f", "#1fa3b3", "#ff8c1a", "#8a2be2", "#ffffff"], 0.8, rnd);
+      halftone(ctx, S, "rgba(255,255,255,.65)", true, rnd);
+      const pts = 22; ctx.beginPath(); // jagged POW star
+      for (let i = 0; i <= pts * 2; i++) {
+        const a = (i / (pts * 2)) * Math.PI * 2, r = (i % 2 ? 0.2 : 0.34 + rnd() * 0.08) * S;
+        i ? ctx.lineTo(c + Math.cos(a) * r, c + Math.sin(a) * r) : ctx.moveTo(c + Math.cos(a) * r, c + Math.sin(a) * r);
+      }
+      ctx.fillStyle = "#ffd23f"; ctx.strokeStyle = "#1b1b1b"; ctx.lineWidth = S * 0.008; ctx.fill(); ctx.stroke();
+      ctx.fillStyle = "#fffbe8"; ctx.beginPath(); ctx.arc(c, c, S * 0.15, 0, 7); ctx.fill();
+    } else if (kind === "cloudred" || kind === "cloudolive") {
+      const red = kind === "cloudred";
+      ctx.fillStyle = red ? "#d9472b" : "#c89263"; ctx.fillRect(0, 0, S, S);
+      rays(ctx, S, c, c, 40, [red ? "#3aa6a0" : "#5b6b33"], 0.7, rnd);
+      specks(ctx, S, 260, ["#2a1a12"], S * 0.004, rnd, 0.8);
+      if (!red) { cloud(ctx, S, S * 0.18, S * 0.12, S * 0.32, "#f6efd9", "#2f3320", rnd);
+                  cloud(ctx, S, S * 0.84, S * 0.86, S * 0.34, "#f6efd9", "#2f3320", rnd); }
+      cloud(ctx, S, c, c, S * 0.72, red ? "#f6efd9" : "#5b6b33", red ? "#1b1b1b" : "#2f3320", rnd);
+    }
+  }
+  const bgCache = new Map();
+  function background(pad, S) { // drawn once per batch, then reused
+    const key = pad + "@" + S;
+    if (!bgCache.has(key)) {
+      bgCache.clear();
+      const c = document.createElement("canvas"); c.width = c.height = S;
+      const x = c.getContext("2d"), [kind, name] = pad.split(":"), r = rng(1313);
+      kind === "glitter" ? drawGlitter(x, S, name, r) : drawRetro(x, S, name, r);
+      bgCache.set(key, c);
+    }
+    return bgCache.get(key);
+  }
+  const isPattern = (v) => /^(glitter|retro):/.test(v);
+
   // Average color of the photo's outer edge, so the padding blends into the backdrop.
   function edgeColor(src) {
     const N = 64, c = document.createElement("canvas");
@@ -185,14 +330,19 @@
     const src = await decode(file);
     const w0 = src.width, h0 = src.height;
     const S = opts.size;
-    const scale = opts.fit === "crop" ? S / Math.min(w0, h0) : S / Math.max(w0, h0);
+    const inner = opts.fit === "crop" ? S : S * (1 - 2 * (opts.frame || 0));
+    const scale = opts.fit === "crop" ? S / Math.min(w0, h0) : inner / Math.max(w0, h0);
     const w = w0 * scale, h = h0 * scale;
 
     const canvas = document.createElement("canvas");
     canvas.width = canvas.height = S;
     const ctx = canvas.getContext("2d");
-    ctx.fillStyle = opts.fit === "pad" ? (opts.pad === "auto" ? edgeColor(src) : opts.pad) : "#ffffff";
-    ctx.fillRect(0, 0, S, S);
+    if (opts.fit === "pad" && isPattern(opts.pad)) {
+      ctx.drawImage(background(opts.pad, S), 0, 0);
+    } else {
+      ctx.fillStyle = opts.fit === "pad" ? (opts.pad === "auto" ? edgeColor(src) : opts.pad) : "#ffffff";
+      ctx.fillRect(0, 0, S, S);
+    }
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = "high";
     ctx.drawImage(src, (S - w) / 2, (S - h) / 2, w, h);
@@ -287,17 +437,23 @@
     return v === "custom" ? $("padCustom").value : v;
   }
   function syncPadUi() {
-    $("padRow").classList.toggle("hidden", $("fit").value !== "pad");
-    $("padCustom").classList.toggle("hidden", $("padColor").value !== "custom");
+    const pad = $("fit").value === "pad", v = $("padColor").value;
+    $("padRow").classList.toggle("hidden", !pad);
+    $("frameRow").classList.toggle("hidden", !pad);
+    $("padCustom").classList.toggle("hidden", v !== "custom");
+    $("padPreview").classList.toggle("hidden", !isPattern(v));
+    if (isPattern(v)) $("padPreview").getContext("2d").drawImage(background(v, 400), 0, 0, 80, 80);
   }
   function savePad() {
-    try { localStorage.setItem(PAD_KEY, JSON.stringify({ sel: $("padColor").value, custom: $("padCustom").value })); } catch (e) {}
+    try { localStorage.setItem(PAD_KEY, JSON.stringify({ sel: $("padColor").value, custom: $("padCustom").value,
+                                                         frame: $("frame").value })); } catch (e) {}
   }
   try {
     const saved = JSON.parse(localStorage.getItem(PAD_KEY) || "null");
     if (saved) {
       if (/^#[0-9a-f]{6}$/i.test(saved.custom || "")) $("padCustom").value = saved.custom;
       if ([...$("padColor").options].some((o) => o.value === saved.sel)) $("padColor").value = saved.sel;
+      if ([...$("frame").options].some((o) => o.value === saved.frame)) $("frame").value = saved.frame;
     }
   } catch (e) {}
   $("fit").addEventListener("change", syncPadUi);
@@ -306,6 +462,7 @@
     if ($("padColor").value === "custom") $("padCustom").click();
   });
   $("padCustom").addEventListener("input", savePad);
+  $("frame").addEventListener("change", savePad);
   syncPadUi();
 
   $("files").addEventListener("change", async (e) => {
@@ -332,7 +489,7 @@
       notes.push("This phone's browser can't make WebP, so these were saved as JPEG (Google takes both).");
     }
     const ext = type === "image/webp" ? "webp" : "jpg";
-    const opts = { size: +$("size").value, fit: $("fit").value, type, pad: padValue() };
+    const opts = { size: +$("size").value, fit: $("fit").value, type, pad: padValue(), frame: +$("frame").value };
     const prefix = slug($("prefix").value);
 
     let before = 0, after = 0, failed = 0, small = 0, over = 0;
@@ -367,7 +524,7 @@
 
     const pct = before ? Math.round((1 - after / before) * 100) : 0;
     $("summary").textContent = out.length
-      ? `✅ ${out.length} photo${out.length > 1 ? "s" : ""} at ${opts.size}×${opts.size}: ${kb(before)} → ${kb(after)} (${pct}% smaller)`
+      ? `✅ ${out.length} photo${out.length > 1 ? "s" : ""} at ${opts.size}×${opts.size}: ${kb(before)} → ${kb(after)} (${pct >= 0 ? pct + "% smaller" : "bigger, from the added background"})`
       : "Couldn't read those photos.";
     $("saveAll").disabled = $("zipAll").disabled = !out.length;
     $("shareAll").classList.toggle("hidden", !(isAndroid && canShareFiles && !downloadsCap && out.length));
